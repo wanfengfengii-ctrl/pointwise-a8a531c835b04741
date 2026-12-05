@@ -1,0 +1,4 @@
+[
+  {"course_id": "training", "gates": ["WEST", "BRIDGE", "FIELD"]},
+  {"course_id": "riverside", "gates": ["Z", "A"]}
+]

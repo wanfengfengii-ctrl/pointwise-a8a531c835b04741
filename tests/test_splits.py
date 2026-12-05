@@ -1,0 +1,105 @@
+from tests.support import HttpCase
+
+
+class SplitTests(HttpCase):
+    def test_no_pause(self):
+        self.prepare()
+        self.at(10)
+        first = self.cross('Z', 'in')
+        self.at(20)
+        last = self.cross('A', 'out')
+        self.assertEqual(self.crossings(), [first, last])
+        ids = [first['crossing_id'], last['crossing_id']]
+        self.assert_pending(self.split(), ids)
+        self.assertEqual(self.coverage(20)['prefix_count'], 0)
+        self.assert_signed(self.split(), 10, ids)
+
+    def test_adjacent_pair_checks(self):
+        self.prepare(('Z', 'A', 'M'))
+        self.assert_pending(self.split('Z', 'A'), [])
+        first = self.cross('Z', 'in')
+        self.assert_pending(self.split('Z', 'A'), [first['crossing_id']])
+        self.assert_pending(self.split('A', 'M'), [])
+        for left, right in [('Z', 'M'), ('A', 'Z'), ('Z', 'unknown'), ('A', 'A')]:
+            with self.subTest(left=left, right=right):
+                self.assertEqual(self.split(left, right, 400)['error'], 'not_adjacent_gates')
+
+    def test_ordered_stop_and_resume(self):
+        self.prepare()
+        self.at(10)
+        first = self.cross('Z', 'in')
+        self.at(12)
+        stop = self.action('stop', 'start-hold')
+        self.deliver(self.notices()[0])
+        self.at(18)
+        resume = self.action('resume', 'end-hold')
+        self.deliver(self.notices()[1])
+        self.at(20)
+        last = self.cross('A', 'out')
+        self.coverage(20)
+        signed = self.split()
+        self.assert_signed(signed, 4, [first['crossing_id'], last['crossing_id']])
+        self.assertEqual(signed['clock_action_ids'], [stop['action_id'], resume['action_id']])
+        self.assertEqual(self.day.send('GET', '/splits', {'signoff_id': signed['signoff_id']}), signed)
+
+    def test_clock_retry_and_order(self):
+        self.prepare()
+        self.at(10)
+        self.assertEqual(self.action('resume', 'before-stop', 409)['error'], 'invalid_clock_transition')
+        self.at(12)
+        stop = self.action('stop', 'one')
+        self.assertEqual(self.action('stop', 'double-stop', 409)['error'], 'invalid_clock_transition')
+        self.at(11)
+        self.assertEqual(self.action('resume', 'two', 409)['error'], 'clock_second_regressed')
+        self.at(18)
+        resume = self.action('resume', 'two')
+        self.assertEqual(self.coverage(19, status=409)['error'], 'coverage_in_future')
+        self.assertEqual(self.action('resume', 'already-running', 409)['error'], 'invalid_clock_transition')
+        self.at(20)
+        certificate = self.coverage(20, deliver=False)
+        self.day.reopen_referee()
+        self.at(19)
+        self.assertEqual(self.action('stop', 'one'), stop)
+        self.assertEqual(self.action('resume', 'two'), resume)
+        self.assertEqual(self.action('resume', 'one', 409)['error'], 'clock_request_conflict')
+        self.assertEqual(self.action('stop', 'three', 409)['error'], 'clock_second_regressed')
+        self.assertEqual(self.coverage(20, deliver=False), certificate)
+        self.at(20)
+        self.assertEqual(self.action('stop', 'three')['second'], 20)
+        self.assertEqual(self.coverage(20, deliver=False), certificate)
+        self.assertEqual([notice['second'] for notice in self.notices()], [12, 18, 20])
+
+    def test_same_second_actions(self):
+        self.prepare()
+        self.at(10)
+        first = self.cross('Z', 'in')
+        self.at(12)
+        stop = self.action('stop', 'stop')
+        resume = self.action('resume', 'resume')
+        self.assertEqual((stop['second'], resume['second']), (12, 12))
+        self.assertNotEqual(stop['action_id'], resume['action_id'])
+        for notice in self.notices():
+            self.assertEqual(self.deliver(notice), notice)
+        self.at(20)
+        last = self.cross('A', 'out')
+        self.coverage(20)
+        signed = self.split()
+        self.assert_signed(signed, 10, [first['crossing_id'], last['crossing_id']])
+        self.assertEqual(signed['clock_action_ids'], [stop['action_id'], resume['action_id']])
+
+    def test_pause_crosses_both_edges_and_official_zero(self):
+        self.prepare()
+        self.at(8)
+        self.action('stop', 'stop')
+        self.at(10)
+        first = self.cross('Z', 'in')
+        self.at(20)
+        last = self.cross('A', 'out')
+        self.action('resume', 'resume-at-end')
+        stop, resume = self.notices()
+        self.deliver(resume)
+        self.deliver(stop)
+        self.assertEqual(self.coverage(20)['prefix_count'], 1)
+        ids = [first['crossing_id'], last['crossing_id']]
+        self.assert_signed(self.split(), 0, ids)
+        self.assertEqual(self.finish()['splits'][0]['seconds'], 0)
