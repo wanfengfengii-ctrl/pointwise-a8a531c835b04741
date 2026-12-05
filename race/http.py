@@ -2,7 +2,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from urllib.parse import parse_qs, urlsplit
 
-from race.core import Problem
+from race.core import Problem, Response
 
 
 def fields(data, *names):
@@ -52,6 +52,8 @@ def make_handler(dispatch):
                     except (ValueError, UnicodeError) as error:
                         raise Problem(400, 'invalid_json') from error
                 status, result = 200, dispatch(method, url.path, data)
+            except Response as response:
+                status, result = response.status, response.body
             except Problem as error:
                 status, result = error.status, {'error': error.code}
             body = json.dumps(result, ensure_ascii=False, allow_nan=False).encode('utf-8')

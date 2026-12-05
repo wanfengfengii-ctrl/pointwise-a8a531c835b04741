@@ -1,4 +1,5 @@
 import argparse
+import os
 from dataclasses import asdict
 from pathlib import Path
 
@@ -15,6 +16,9 @@ from race.gate.crossings import cross
 from race.gate.entries import EntryRegister, enter
 from race.gate.receipts import CrossingReceipts
 from race.http import fields, make_handler, numeric_query, serve
+from race.shift.client import RefereeClient
+from race.shift.records import ShiftRecords, read_shift_record
+from race.shift.service import issue_shift_record
 from race.splits.clock_feed import ClockFeed
 from race.splits.results import SplitResults, split
 
@@ -22,17 +26,21 @@ from race.splits.results import SplitResults, split
 DEFAULT_SAMPLE = Path(__file__).resolve().parents[1] / 'examples' / 'courses.json'
 
 
-def make_timing_handler(db_path, clock=None, *, sample_path=DEFAULT_SAMPLE):
+def make_timing_handler(db_path, clock=None, *, sample_path=DEFAULT_SAMPLE, referee_url=None):
     clock = clock if clock is not None else RaceClock()
     sample_path = Path(sample_path)
+    if referee_url is None:
+        referee_url = os.environ.get('POINTWISE_REFEREE_URL')
     with database(db_path) as db:
-        for repository in (CourseCatalog, EntryRegister, CrossingReceipts, ClockFeed, SplitResults, FinishRecords):
+        for repository in (CourseCatalog, EntryRegister, CrossingReceipts, ClockFeed,
+                           SplitResults, FinishRecords, ShiftRecords):
             repository(db).initialize_schema()
 
     def dispatch(method, path, data):
         with database(db_path, write=method == 'POST') as db:
             catalog, entries, receipts = CourseCatalog(db), EntryRegister(db), CrossingReceipts(db)
             feed, results, records = ClockFeed(db), SplitResults(db), FinishRecords(db)
+            shift = ShiftRecords(db)
             match method, path:
                 case 'POST', '/initialize':
                     fields(data)
@@ -75,14 +83,22 @@ def make_timing_handler(db_path, clock=None, *, sample_path=DEFAULT_SAMPLE):
                 case 'GET', '/finishes':
                     number, = fields(data, 'finish_id')
                     return read_finish(records, numeric_query(number)).response()
+                case 'POST', '/shift-records':
+                    params = fields(data, 'meeting_id', 'request_id')
+                    if referee_url is None:
+                        raise Problem(503, 'referee_not_configured')
+                    client = RefereeClient(referee_url)
+                    return issue_shift_record(catalog, feed, shift, client, *params)
+                case 'GET', '/shift-records':
+                    return read_shift_record(shift, catalog, *fields(data, 'meeting_id', 'request_id'))
                 case _:
                     raise Problem(404, 'endpoint_not_found')
 
     return make_handler(dispatch)
 
 
-def serve_timing(db_path, port=8765, *, clock=None, sample_path=DEFAULT_SAMPLE):
-    serve(make_timing_handler(db_path, clock, sample_path=sample_path), port)
+def serve_timing(db_path, port=8765, *, clock=None, sample_path=DEFAULT_SAMPLE, referee_url=None):
+    serve(make_timing_handler(db_path, clock, sample_path=sample_path, referee_url=referee_url), port)
 
 
 def main():
@@ -95,3 +111,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

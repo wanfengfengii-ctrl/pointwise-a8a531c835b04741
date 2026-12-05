@@ -50,4 +50,16 @@ def seal_clock_coverage(register: ClockRegister, clock: RaceClock, meeting_id, t
     meeting = register.read_meeting_clock(meeting_id)
     if through > meeting.sealed_before and through > clock.race_second(meeting.opening_tick):
         raise Problem(409, 'coverage_in_future')
-    return ClockCoverage(meeting_id, through, register.seal_before(meeting_id, through))
+    coverage = ClockCoverage(meeting_id, through, register.seal_before(meeting_id, through))
+    if meeting.shift_records:
+        register.archive_coverage(meeting_id, through, coverage.prefix_count)
+    return coverage
+
+
+def read_clock_coverage_originals(register: ClockRegister, meeting_id):
+    meeting_id = text(meeting_id, 'meeting_id')
+    register.read_meeting_clock(meeting_id)
+    return tuple(
+        ClockCoverage(item['meeting_id'], item['through'], item['prefix_count'])
+        for item in register.read_coverage_originals(meeting_id)
+    )

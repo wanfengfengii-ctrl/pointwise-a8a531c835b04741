@@ -9,8 +9,23 @@ class Problem(Exception):
         self.code = code
 
 
+class Response(Exception):
+    """Raised when a dispatch must return a non-200 JSON body without an error code."""
+
+    def __init__(self, status, body):
+        super().__init__(str(status))
+        self.status = status
+        self.body = body
+
+
 def text(value, field):
     if not isinstance(value, str) or not value or value != value.strip() or not value.isprintable():
+        raise Problem(400, f'invalid_{field}')
+    return value
+
+
+def boolean(value, field):
+    if type(value) is not bool:
         raise Problem(400, f'invalid_{field}')
     return value
 

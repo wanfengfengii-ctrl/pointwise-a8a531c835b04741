@@ -215,6 +215,57 @@ def probe():
                                   "crossing": crossing, "narrow_coverage": narrow, "accepted_coverage": wide}))
 
 
+def record():
+    with TemporaryDirectory(prefix="race-shift-") as directory:
+        root = Path(directory)
+        tick = root / "tick"
+        set_tick(tick, 1000)
+        with service("referee", root / "referee.sqlite", tick_file=tick) as referee, \
+                service("timing", root / "timing.sqlite", tick_file=tick, referee_url=referee) as timing:
+            meeting = {"meeting_id": "handoff"}
+            send(timing, "POST", "/courses", {"course_id": "short", "gates": ["Z", "A"]})
+            opened = send(timing, "POST", "/meetings", {**meeting, "course_id": "short"})
+            registration = {**meeting, "opening_tick": opened["opening_tick"], "shift_records": True}
+            answer = send(referee, "POST", "/clock/meetings", registration)
+            assert answer == registration
+            send(timing, "POST", "/entries", {**meeting, "runner_id": "lin"})
+            set_tick(tick, 1012)
+            send(referee, "POST", "/clock/actions", {**meeting, "request_id": "1", "kind": "stop"})
+            send(referee, "POST", "/clock/actions", {**meeting, "request_id": "2", "kind": "resume"})
+            first, second = send(referee, "GET", "/clock/notices", meeting)
+            # The timing desk has only received action 1 when the shift begins.
+            send(timing, "POST", "/clock/notices", first)
+            set_tick(tick, 1015)
+            wide = send(referee, "POST", "/clock/coverage", {**meeting, "through": 15})
+            narrow = send(referee, "POST", "/clock/coverage", {**meeting, "through": 12})
+            send(timing, "POST", "/clock/coverage", wide)
+            # The referee signs another action during the handover window.
+            send(referee, "POST", "/clock/actions", {**meeting, "request_id": "3", "kind": "stop"})
+            first_record = send(timing, "POST", "/shift-records", {**meeting, "request_id": "shift-1"})
+            assert [item["action_id"] for item in first_record["issued"]["notices"]] == [1, 2, 3]
+            assert [item["action_id"] for item in first_record["received"]["notices"]] == [1]
+            assert [item["action_id"] for item in first_record["owed"]["notices"]] == [2, 3]
+            assert [item["through"] for item in first_record["issued"]["coverages"]] == [12, 15]
+            assert [item["through"] for item in first_record["owed"]["coverages"]] == [12]
+            # The owed originals are re-posted through the original timing entries.
+            for notice in first_record["owed"]["notices"]:
+                send(timing, "POST", "/clock/notices", notice)
+            send(timing, "POST", "/clock/coverage", narrow)
+            second_record = send(timing, "POST", "/shift-records", {**meeting, "request_id": "shift-2"})
+            assert not second_record["owed"]["notices"] and not second_record["owed"]["coverages"]
+            # Same parameters replay the fixed copy; the old record stays unchanged.
+            assert send(timing, "POST", "/shift-records", {**meeting, "request_id": "shift-1"}) == first_record
+            assert send(timing, "GET", "/shift-records", {**meeting, "request_id": "shift-1"}) == first_record
+        # Reopen both services with the original databases: signed copies are still queryable.
+        with service("referee", root / "referee.sqlite", tick_file=tick) as referee, \
+                service("timing", root / "timing.sqlite", tick_file=tick, referee_url=referee) as timing:
+            stored = send(timing, "GET", "/shift-records", {**meeting, "request_id": "shift-1"})
+            assert stored == first_record
+            assert send(timing, "POST", "/shift-records", {**meeting, "request_id": "shift-1"}) == first_record
+            print(json.dumps({"opening": answer, "first_record": first_record,
+                              "settled_record": second_record, "reopened_record": stored}, ensure_ascii=False))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -223,6 +274,7 @@ def main():
     start.add_argument("--port", type=int, default=8765)
     start.add_argument("--db-dir", type=Path, default=Path.cwd())
     modes.add_parser("probe")
+    modes.add_parser("record")
     worker = modes.add_parser("worker")
     worker.add_argument("role", choices=["referee", "timing"])
     worker.add_argument("db", type=Path)
@@ -236,6 +288,8 @@ def main():
             serve_role("timing", args.db_dir / "timing.sqlite", args.port)
     elif args.mode == "worker":
         serve_role(args.role, args.db, 0, args.tick_file)
+    elif args.mode == "record":
+        record()
     else:
         probe()
 

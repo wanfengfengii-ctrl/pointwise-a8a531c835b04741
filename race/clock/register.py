@@ -17,6 +17,7 @@ class MeetingClock:
     meeting_id: str
     opening_tick: int
     sealed_before: int
+    shift_records: bool = False
 
 
 class ClockRegister:
@@ -40,18 +41,28 @@ class ClockRegister:
                 UNIQUE (meeting_id, request_id)
             );
             CREATE INDEX IF NOT EXISTS clock_action_seconds ON clock_actions(meeting_id, second);
+            CREATE TABLE IF NOT EXISTS clock_coverage_originals (
+                meeting_id TEXT NOT NULL REFERENCES meeting_clocks(meeting_id),
+                through INTEGER NOT NULL,
+                prefix_count INTEGER NOT NULL,
+                PRIMARY KEY (meeting_id, through)
+            );
         ''')
+        columns = {row['name'] for row in self.db.execute('PRAGMA table_info(meeting_clocks)')}
+        if 'shift_records' not in columns:
+            self.db.execute('ALTER TABLE meeting_clocks ADD COLUMN shift_records INTEGER NOT NULL DEFAULT 0')
 
-    def register_meeting_clock(self, meeting_id, opening_tick):
+    def register_meeting_clock(self, meeting_id, opening_tick, shift_records=False):
         meeting_id = text(meeting_id, 'meeting_id')
         opening_tick = integer(opening_tick, 'opening_tick')
+        shift_records = bool(shift_records)
         self.db.execute(
-            'INSERT INTO meeting_clocks (meeting_id, opening_tick) VALUES (?, ?) '
+            'INSERT INTO meeting_clocks (meeting_id, opening_tick, shift_records) VALUES (?, ?, ?) '
             'ON CONFLICT (meeting_id) DO NOTHING',
-            (meeting_id, opening_tick),
+            (meeting_id, opening_tick, int(shift_records)),
         )
         registered = self.read_meeting_clock(meeting_id)
-        if registered.opening_tick != opening_tick:
+        if registered.opening_tick != opening_tick or registered.shift_records != shift_records:
             raise Problem(409, 'meeting_clock_conflict')
         return registered
 
@@ -59,7 +70,8 @@ class ClockRegister:
         row = self.db.execute('SELECT * FROM meeting_clocks WHERE meeting_id = ?', (meeting_id,)).fetchone()
         if row is None:
             raise Problem(404, 'meeting_clock_not_found')
-        return MeetingClock(**row)
+        return MeetingClock(row['meeting_id'], row['opening_tick'], row['sealed_before'],
+                            bool(row['shift_records']))
 
     def get_action_for_request(self, meeting_id, request_id):
         row = self.db.execute(
@@ -95,3 +107,16 @@ class ClockRegister:
             (meeting_id, through),
         ).fetchone()
         return row['prefix_count']
+
+    def archive_coverage(self, meeting_id, through, prefix_count):
+        self.db.execute('''
+            INSERT INTO clock_coverage_originals (meeting_id, through, prefix_count) VALUES (?, ?, ?)
+            ON CONFLICT (meeting_id, through) DO NOTHING
+        ''', (meeting_id, through, prefix_count))
+
+    def read_coverage_originals(self, meeting_id):
+        rows = self.db.execute('''
+            SELECT meeting_id, through, prefix_count FROM clock_coverage_originals
+            WHERE meeting_id = ? ORDER BY through
+        ''', (meeting_id,))
+        return tuple(dict(row) for row in rows)

@@ -46,13 +46,23 @@ class TrainingDay:
     def __exit__(self, *details):
         return self.cleanup.__exit__(*details)
 
-    def reopen_timing(self):
+    def reopen_timing(self, referee_url=None):
         self.timing.close()
-        self.timing_url = self.timing.enter_context(running_server(make_timing_handler(self.folder / 'timing.sqlite', self.clock)))
+        if referee_url is None:
+            referee_url = getattr(self, 'referee_url', None)
+        self.timing_url = self.timing.enter_context(running_server(
+            make_timing_handler(self.folder / 'timing.sqlite', self.clock, referee_url=referee_url)))
+
+    def reopen_timing_with_referee(self, referee_url):
+        self.timing.close()
+        self.timing_url = self.timing.enter_context(running_server(
+            make_timing_handler(self.folder / 'timing.sqlite', self.clock, referee_url=referee_url)))
 
     def reopen_referee(self):
         self.referee.close()
         self.referee_url = self.referee.enter_context(running_server(make_referee_handler(self.folder / 'referee.sqlite', self.clock)))
+        # Recreate the timing handler so it picks up the current referee base URL.
+        self.reopen_timing()
 
     def send(self, method, path, data, *, referee=False, status=200):
         url = (self.referee_url if referee else self.timing_url) + path

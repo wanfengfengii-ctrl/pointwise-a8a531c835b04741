@@ -105,3 +105,17 @@ class ClockFeed:
         if len(relevant) != coverage.prefix_count:
             return None
         return ConfirmedClockFacts(coverage, tuple(relevant))
+
+    def list_received_actions(self, meeting_id):
+        rows = self.db.execute('''
+            SELECT meeting_id, action_id, kind, second FROM received_clock_actions
+            WHERE meeting_id = ? ORDER BY action_id
+        ''', (meeting_id,))
+        return tuple(ClockNotice(**row) for row in rows)
+
+    def list_received_coverage(self, meeting_id):
+        rows = self.db.execute('''
+            SELECT meeting_id, through, prefix_count FROM received_clock_coverage
+            WHERE meeting_id = ? ORDER BY through
+        ''', (meeting_id,))
+        return tuple(ClockCoverage(**row) for row in rows)
